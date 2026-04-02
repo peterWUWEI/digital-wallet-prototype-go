@@ -1,0 +1,51 @@
+@startuml
+skinparam linetype ortho
+skinparam entityStyle rectangle
+
+entity "User" as user {
+  +user_id : UUID <<PK>>
+  --
+  email : VARCHAR <<UK>>
+  status : ENUM
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+}
+
+entity "Wallet" as wallet {
+  +wallet_id : UUID <<PK>>
+  --
+  user_id : UUID <<FK>> <<UK>>
+  balance_cents : BIGINT
+  status : ENUM
+  created_at : TIMESTAMP
+  updated_at : TIMESTAMP
+}
+
+entity "Transaction" as transaction {
+  +transaction_id : UUID <<PK>>
+  --
+  wallet_id : UUID <<FK>>
+  type : ENUM
+  amount_cents : BIGINT
+  status : ENUM
+  idempotency_key : VARCHAR <<UK>>
+  created_at : TIMESTAMP
+}
+
+entity "AuditLog" as audit {
+  +audit_id : UUID <<PK>>
+  --
+  entity_type : VARCHAR
+  entity_id : UUID
+  action : VARCHAR
+  actor : VARCHAR
+  created_at : TIMESTAMP
+  metadata : JSON
+}
+
+user ||--|| wallet : "owns"
+wallet ||--o{ transaction : "has"
+wallet ||--o{ audit : "logs"
+transaction ||--o{ audit : "logs"
+
+@enduml

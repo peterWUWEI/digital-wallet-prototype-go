@@ -1,0 +1,79 @@
+@startuml
+title Digital Wallet Prototype — Architecture
+
+' Layout
+left to right direction
+skinparam linetype ortho
+skinparam nodesep 45
+skinparam ranksep 35
+skinparam shadowing false
+skinparam componentStyle rectangle
+skinparam packageStyle rectangle
+skinparam roundcorner 10
+skinparam defaultTextAlignment center
+
+' Typography (readable in screenshots)
+skinparam defaultFontName Segoe UI
+skinparam defaultFontSize 14
+
+' Subtle colors for clarity
+skinparam packageBackgroundColor #F8FAFC
+skinparam packageBorderColor #CBD5E1
+skinparam componentBackgroundColor #FFFFFF
+skinparam componentBorderColor #334155
+skinparam databaseBackgroundColor #FFFFFF
+skinparam databaseBorderColor #334155
+skinparam ArrowColor #334155
+skinparam ArrowThickness 1.2
+
+actor "Client / API Consumer" as client
+
+package "Edge" as edge #EEF2FF {
+  component "Load Balancer" as lb
+}
+
+package "Application" as app #ECFDF5 {
+  component "Wallet Service\n(Golang + Gin)" as wallet {
+    component "API Layer" as api
+    component "Auth Middleware\n(JWT validation)" as auth
+    component "Business Logic\n(Wallets & Transactions)" as logic
+  }
+}
+
+package "Data stores" as data #FFF7ED {
+  database "MySQL\n(InnoDB)" as mysql
+  database "Redis" as redis
+}
+
+package "External systems" as ext #FDF2F8 {
+  component "External Auth Service\n(JWT issuer)" as authsvc
+  component "Mock Payment Gateway" as payment
+}
+
+client --> lb : HTTPS
+lb --> wallet : forward requests
+
+wallet --> authsvc : validate JWT\n(fetch public key / JWKS)
+
+api --> auth
+auth --> logic
+
+logic --> mysql : wallets\ntransactions\naudit logs
+logic --> redis : idempotency keys\nrate limits\nOTP checks
+
+logic --> payment : deposit / withdraw\n(mocked)
+
+note right of wallet
+Stateless service — scale horizontally.
+MySQL is source of truth for money.
+end note
+
+legend right
+== Zones ==
+Edge: entry point for clients
+Application: API + auth + business logic
+Data stores: persistence / coordination
+External: dependencies outside this repo
+end legend
+
+@enduml
