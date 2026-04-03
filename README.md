@@ -20,3 +20,8 @@ The overall design focuses on **correct money handling**, safe retries, and the 
 ## API documentation (Swagger UI link or OpenAPI JSON file) 
 ## Environment variables reference 
 ## How to run tests and seed sample data
+
+### Quick docs
+
+- Database: `README-db.md`
+- API server: `README-api.md`

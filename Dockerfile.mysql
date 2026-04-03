@@ -1,0 +1,6 @@
+FROM mysql:8.0
+
+# MySQL official image runs any *.sql / *.sql.gz / *.sh in this directory
+# on first initialization of the data directory.
+COPY ./sql/ /docker-entrypoint-initdb.d/
+

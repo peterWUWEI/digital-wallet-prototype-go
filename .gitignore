@@ -24,9 +24,21 @@ profile.cov
 go.work
 go.work.sum
 
-# env file
+# Local environment files (do not commit secrets)
 .env
+.env.*
+!.env.example
+
+# Build output / temp
+/bin/
+/dist/
+/tmp/
+
+# Logs
+*.log
 
 # Editor/IDE
-# .idea/
-# .vscode/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
