@@ -101,8 +101,8 @@ func (r *Repo) ListByWalletIDPage(ctx context.Context, walletID string, filters 
 	if page < 1 {
 		page = 1
 	}
-	if pageSize < 1 || pageSize > 200 {
-		pageSize = 50
+	if pageSize < 1 || pageSize > 100 {
+		pageSize = 10
 	}
 	offset := (page - 1) * pageSize
 

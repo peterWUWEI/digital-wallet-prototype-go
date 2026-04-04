@@ -102,6 +102,45 @@ func TestService_RequestVerify_redis(t *testing.T) {
 	}
 }
 
+func TestService_Verify_redis_noOtpKey_fiveWrongsFreezes(t *testing.T) {
+	mr, err := miniredis.Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mr.Close()
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	s := New(config.OTPConfig{TTLSeconds: 300, MaxAttempts: 5}, rdb)
+	ctx := context.Background()
+	// No otp:{user} key — wrong codes still count toward freeze.
+	for i := 0; i < 4; i++ {
+		out, err := s.Verify(ctx, "u-no-otp", "111111")
+		if err != nil || out.OK || out.TooManyWrongAttempts {
+			t.Fatalf("wrong %d: %+v err=%v", i, out, err)
+		}
+	}
+	out, err := s.Verify(ctx, "u-no-otp", "111111")
+	if err != nil || out.OK || !out.TooManyWrongAttempts {
+		t.Fatalf("fifth wrong: %+v err=%v", out, err)
+	}
+}
+
+func TestService_Verify_memory_noRequest_fiveWrongsFreezes(t *testing.T) {
+	s := New(config.OTPConfig{TTLSeconds: 300, MaxAttempts: 5}, nil)
+	ctx := context.Background()
+	for i := 0; i < 4; i++ {
+		out, err := s.Verify(ctx, "u-noreq", "000000")
+		if err != nil || out.OK || out.TooManyWrongAttempts {
+			t.Fatalf("wrong %d: %+v err=%v", i, out, err)
+		}
+	}
+	out, err := s.Verify(ctx, "u-noreq", "000000")
+	if err != nil || out.OK || !out.TooManyWrongAttempts {
+		t.Fatalf("fifth wrong: %+v err=%v", out, err)
+	}
+}
+
 func TestService_Verify_redis_wrongIncrementsOtpFailKey(t *testing.T) {
 	mr, err := miniredis.Run()
 	if err != nil {

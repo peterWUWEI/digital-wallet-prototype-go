@@ -26,13 +26,13 @@ For deeper design notes, see `[DESIGN.md](DESIGN.md)`.
 
 - **Idempotency is enforced in the database, not only in application logic.** `transaction.idempotency_key` is globally unique. The API looks up an existing row before doing work; duplicate keys with a different wallet, type, or amount return **409 Conflict**. Races on insert are handled so retries stay safe without a separate idempotency cache. *Trade-off:* retries always consult MySQL; there is no Redis layer caching full idempotency responses (see also [DESIGN.md](DESIGN.md) for broader retry and failure discussion).
 
-- **Redis is optional but recommended for multi-instance setups.** When `REDIS_ENABLED=true`, Redis backs withdraw OTP codes, distributed wrong-OTP counters (wallet freeze after `OTP_MAX_ATTEMPTS`), and **deposit/withdraw volume reservations** for configurable daily/weekly caps (`WALLET_*_LIMIT_CENTS`). With Redis off, OTP and failure counts are **in-memory per process** (not shared across replicas), and volume limits fall back to summing **COMPLETED** rows in MySQL—correct but heavier under load.
+- **Redis is optional but recommended for multi-instance setups.** When `REDIS_ENABLED=true`, Redis backs withdraw OTP codes, distributed wrong-OTP counters (wallet freezes after `OTP_MAX_ATTEMPTS` **consecutive** invalid non-empty OTP checks, even when no OTP is cached), and **deposit/withdraw volume reservations** for configurable daily/weekly caps (`WALLET_*_LIMIT_CENTS`). With Redis off, OTP and failure counts are **in-memory per process** (not shared across replicas), and volume limits fall back to summing **COMPLETED** rows in MySQL—correct but heavier under load.
 
 - **Payment integration is mocked in-repo.** Deposit and withdrawal call a mock gateway so the service can demonstrate “external PSP first, then ledger commit” style ordering without a real processor. Production would swap the `paymentgateway.Gateway` implementation and tighten timeouts/retries.
 
 - **Amounts are integer cents.** This avoids floating-point rounding in financial code.
 
-- **Fraud detection and abuse controls (implemented vs future).** **Today** the service uses **rule-based, synchronous** checks rather than a dedicated fraud suite: **withdrawal OTP** (Redis-backed when enabled) so a stolen JWT alone cannot drain a wallet; **wallet freeze** after too many wrong OTP guesses (`OTP_MAX_ATTEMPTS`); **per-user deposit and withdrawal velocity limits** (daily/weekly caps in cents, Redis counters with MySQL fallback); **idempotent deposits/withdrawals** to prevent replay-style double spends; **JWT-scoped access** (users only see their own wallet); and **FROZEN** wallet status blocking money movement until unfreeze. **Further hardening** could include: **(1) Real-time, pre-transaction** screening—geolocation, device ID, IP and ASN reputation, velocity across accounts—fed into a **risk scoring engine** that approves, challenges, or blocks before the ledger or PSP is touched. **(2) Asynchronous fraud analysis**—stream or batch **pattern** and **graph** analysis (shared devices, counterparty rings), plus **ML** on labeled outcomes, using columnar stores such as **ClickHouse** or **BigQuery** for scale; the wallet API would publish events or mirror data while online paths stay fast.
+- **Fraud detection and abuse controls (implemented vs future).** **Today** the service uses **rule-based, synchronous** checks rather than a dedicated fraud suite: **withdrawal OTP** (Redis-backed when enabled) so a stolen JWT alone cannot drain a wallet; **wallet freeze** after too many consecutive invalid OTP attempts (`OTP_MAX_ATTEMPTS`), including when no OTP is stored; **per-user deposit and withdrawal velocity limits** (daily/weekly caps in cents, Redis counters with MySQL fallback); **idempotent deposits/withdrawals** to prevent replay-style double spends; **JWT-scoped access** (users only see their own wallet); and **FROZEN** wallet status blocking money movement until unfreeze. **Further hardening** could include: **(1) Real-time, pre-transaction** screening—geolocation, device ID, IP and ASN reputation, velocity across accounts—fed into a **risk scoring engine** that approves, challenges, or blocks before the ledger or PSP is touched. **(2) Asynchronous fraud analysis**—stream or batch **pattern** and **graph** analysis (shared devices, counterparty rings), plus **ML** on labeled outcomes, using columnar stores such as **ClickHouse** or **BigQuery** for scale; the wallet API would publish events or mirror data while online paths stay fast.
 
 - **Auth is JWT-only; the service does not store passwords.** `sub` maps to `user_id`; JWKS (RS256) or HS256 (local dev) is configured via env. Withdrawals add an OTP step (logged to stdout in dev instead of real email).
 
@@ -42,20 +42,9 @@ For concurrency, idempotency details, security notes, and scaling ideas, see [DE
 
 ## Setup & run instructions
 
-### Load SQL schema and sample test data
-
-Scripts live in `[sql/](sql/)`:
-
-
-| File                                                       | Purpose                                                                                                    |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `[sql/001_init_schema.sql](sql/001_init_schema.sql)`       | Creates tables and indexes                                                                                 |
-| `[sql/002_seed_test_data.sql](sql/002_seed_test_data.sql)` | Inserts a dev **user** and **wallet** (`user_id` / `wallet_id` aligned with `scripts/gen_jwt.go` defaults) |
-
-
 **Docker Compose (this repo’s MySQL image):** On the **first** start with an **empty** data volume, the official MySQL entrypoint runs `sql/*.sql` in name order (see `[Dockerfile.mysql](Dockerfile.mysql)`), so both the schema and seed run automatically. If you need a clean slate, use `docker compose … down -v` and bring the stack up again.
 
-**Manual MySQL** (existing server or after creating database `digital_wallet`):
+**Manual MySQL** (Perform only if you did a clean restart):
 
 ```bash
 mysql -h 127.0.0.1 -P 3306 -u app -p digital_wallet < sql/001_init_schema.sql
@@ -95,6 +84,29 @@ docker compose -f docker-compose.local.yml down
 ```bash
 docker compose -f docker-compose.local.yml down -v
 ```
+
+---
+
+### API documentation
+
+#### Swagger / OpenAPI
+
+- **Testing Bearer Token (HS256 dev mode):** With the API using **`JWT_HS256_SECRET`** and **`JWT_JWKS_URL` empty** (the default local setup), generate a token from the repo root:
+
+  ```bash
+  go run ./scripts/gen_jwt.go
+  ```
+
+  The script calls `config.LoadDotEnv()`, so it picks up your project **`.env`**. It signs with `JWT_HS256_SECRET` (default `dev-secret` if unset — match the API, e.g. Compose overrides the container to `dev-secret`). Claims come from **`JWT_SUB`** (maps to `user_id`; default matches `[sql/002_seed_test_data.sql](sql/002_seed_test_data.sql)`) and **`JWT_EMAIL`** (for withdraw OTP flows). The token is valid for **24 hours**; run the command again anytime you need a fresh one.
+
+  Copy the printed line and use it as **`Authorization: Bearer <token>`** in curl or in Swagger UI (**Authorize** — paste the token only, not the word `Bearer`, unless the UI asks for the full header value).
+
+  If the API has **`JWT_ISSUER`** or **`JWT_AUDIENCE`** set, the verifier expects matching `iss` / `aud` on the token; the current generator does not add those, so leave those env vars empty for typical local testing, or sign tokens that include the same claims.
+
+- **UI:** [http://localhost:8080/docs](http://localhost:8080/docs)
+- **OpenAPI 3 YAML:** [http://localhost:8080/openapi.yaml](http://localhost:8080/openapi.yaml)
+
+No authentication is required to view these. Each operation includes sample requests and responses.
 
 ---
 
@@ -138,7 +150,7 @@ Dev tokens: `go run ./scripts/gen_jwt.go` (reads `.env` when present).
 - `POST /api/v1/wallet/deposit` (requires `Idempotency-Key`)
 - `POST /api/v1/wallet/withdraw/otp`
 - `POST /api/v1/wallet/withdraw` (requires `Idempotency-Key` + `otp_code`)
-- `GET /api/v1/transactions` — paginated (`page`, `page_size` default 50, max 200); optional filters `type`, `created_from` / `created_to` (RFC3339), `min_amount_cents` / `max_amount_cents`; response `{ items, page, page_size, total }`
+- `GET /api/v1/transactions` — paginated (`page`, `page_size` default 10, max 100); optional filters `type`, `created_from` / `created_to` (RFC3339), `min_amount_cents` / `max_amount_cents`; response `{ items, page, page_size, total }`
 
 #### Withdraw OTP (email)
 
@@ -155,29 +167,6 @@ If you use Docker only for Redis (or the full stack without the `api` service), 
 
 ---
 
-## API documentation
-
-### Swagger / OpenAPI
-
-- **Testing Bearer Token (HS256 dev mode):** With the API using **`JWT_HS256_SECRET`** and **`JWT_JWKS_URL` empty** (the default local setup), generate a token from the repo root:
-
-  ```bash
-  go run ./scripts/gen_jwt.go
-  ```
-
-  The script calls `config.LoadDotEnv()`, so it picks up your project **`.env`**. It signs with `JWT_HS256_SECRET` (default `dev-secret` if unset — match the API, e.g. Compose overrides the container to `dev-secret`). Claims come from **`JWT_SUB`** (maps to `user_id`; default matches `[sql/002_seed_test_data.sql](sql/002_seed_test_data.sql)`) and **`JWT_EMAIL`** (for withdraw OTP flows). The token is valid for **24 hours**; run the command again anytime you need a fresh one.
-
-  Copy the printed line and use it as **`Authorization: Bearer <token>`** in curl or in Swagger UI (**Authorize** — paste the token only, not the word `Bearer`, unless the UI asks for the full header value).
-
-  If the API has **`JWT_ISSUER`** or **`JWT_AUDIENCE`** set, the verifier expects matching `iss` / `aud` on the token; the current generator does not add those, so leave those env vars empty for typical local testing, or sign tokens that include the same claims.
-
-- **UI:** [http://localhost:8080/docs](http://localhost:8080/docs)
-- **OpenAPI 3 YAML:** [http://localhost:8080/openapi.yaml](http://localhost:8080/openapi.yaml)
-
-No authentication is required to view these. Each operation includes sample requests and responses.
-
----
-
 ## Environment variables reference
 
 See `[.env.example](.env.example)` for HTTP, database, JWT, Redis, OTP, and wallet limit settings.
@@ -188,6 +177,37 @@ See `[.env.example](.env.example)` for HTTP, database, JWT, Redis, OTP, and wall
 
 ```bash
 go test ./...
+```
+
+### Test coverage
+
+Per-package percentages print if you add `-cover`:
+
+```bash
+go test ./... -cover
+```
+
+To merge coverage from all packages into a single profile and inspect it:
+
+```bash
+go test ./... -coverprofile=coverage.out
+go tool cover -func coverage.out
+```
+
+The last line of the `go tool cover` output is the **total** statement coverage across included packages. For a **browser report** (highlighted lines):
+
+```bash
+go tool cover -html coverage.out -o coverage.html
+```
+
+Coverage artifacts (`coverage.out`, `coverage.html`, etc.) match `coverage.*` in [`.gitignore`](.gitignore) and are not committed.
+
+**Windows (PowerShell):** quote the profile flag so it is not parsed as a separate argument:
+
+```powershell
+go test ./... "-coverprofile=coverage.out"
+go tool cover -func coverage.out
+go tool cover -html coverage.out -o coverage.html
 ```
 
 For loading schema and seed rows, see **Load SQL schema and sample test data** above.

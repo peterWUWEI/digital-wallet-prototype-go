@@ -96,7 +96,7 @@ func TestRepo_ListByWalletIDPage_defaults(t *testing.T) {
 		WithArgs("w1").
 		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(int64(0)))
 	mock.ExpectQuery("(?s)SELECT .+ FROM transaction WHERE wallet_id = \\? ORDER BY created_at DESC LIMIT \\? OFFSET \\?").
-		WithArgs("w1", 50, 0).
+		WithArgs("w1", 10, 0).
 		WillReturnRows(empty)
 
 	r := NewRepo(db)
@@ -104,7 +104,7 @@ func TestRepo_ListByWalletIDPage_defaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Total != 0 || len(res.Items) != 0 || res.Page != 1 || res.PageSize != 50 {
+	if res.Total != 0 || len(res.Items) != 0 || res.Page != 1 || res.PageSize != 10 {
 		t.Fatalf("res = %+v", res)
 	}
 }

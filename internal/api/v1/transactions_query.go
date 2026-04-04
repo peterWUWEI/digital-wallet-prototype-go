@@ -17,7 +17,7 @@ var allowedTxTypes = map[string]struct{}{
 
 func parseTransactionListQuery(c *gin.Context) (filters transaction.ListFilters, page, pageSize int, errMsg string) {
 	page = 1
-	pageSize = 50
+	pageSize = 10
 
 	if s := strings.TrimSpace(c.Query("page")); s != "" {
 		p, err := strconv.Atoi(s)
@@ -28,8 +28,8 @@ func parseTransactionListQuery(c *gin.Context) (filters transaction.ListFilters,
 	}
 	if s := strings.TrimSpace(c.Query("page_size")); s != "" {
 		ps, err := strconv.Atoi(s)
-		if err != nil || ps < 1 || ps > 200 {
-			return transaction.ListFilters{}, 0, 0, "invalid page_size; must be between 1 and 200"
+		if err != nil || ps < 1 || ps > 100 {
+			return transaction.ListFilters{}, 0, 0, "invalid page_size; must be between 1 and 100"
 		}
 		pageSize = ps
 	}
