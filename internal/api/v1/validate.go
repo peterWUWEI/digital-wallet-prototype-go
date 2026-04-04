@@ -3,8 +3,18 @@ package v1
 import (
 	"net/http"
 
+	"digital-wallet-prototype-go/internal/wallet"
+
 	"github.com/gin-gonic/gin"
 )
+
+func respondIfWalletFrozen(c *gin.Context, w wallet.Wallet) bool {
+	if wallet.IsFrozen(w) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "wallet is frozen"})
+		return true
+	}
+	return false
+}
 
 func validatePositiveAmountCents(c *gin.Context, cents int64, bindErr error) bool {
 	if bindErr != nil {

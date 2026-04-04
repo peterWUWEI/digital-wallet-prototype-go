@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
 
 type Config struct {
@@ -12,13 +13,18 @@ type Config struct {
 	OTP    OTPConfig
 	Redis  RedisConfig
 	Limits LimitsConfig
+	// WalletUnfreezeAllowNonLoopback skips the loopback-only check on POST /api/v1/wallet/unfreeze.
+	// Enable in Docker (WALLET_UNFREEZE_ALLOW_NON_LOOPBACK=true): published ports show the peer as the bridge/gateway (e.g. 172.17.0.1), not 127.0.0.1. Dev-only.
+	WalletUnfreezeAllowNonLoopback bool
 }
 
-// LimitsConfig caps total COMPLETED deposit+withdrawal volume per wallet (amount_cents summed).
-// Zero values disable that limit.
+// LimitsConfig caps COMPLETED volume (cents) per UTC day / ISO week, separately for deposits and withdrawals.
+// Zero values disable that cap. Legacy WALLET_*_VOLUME_LIMIT_CENTS apply to both deposit and withdraw when the split env vars are all unset.
 type LimitsConfig struct {
-	DailyVolumeLimitCents  int64
-	WeeklyVolumeLimitCents int64
+	DailyDepositLimitCents    int64
+	WeeklyDepositLimitCents   int64
+	DailyWithdrawLimitCents   int64
+	WeeklyWithdrawLimitCents  int64
 }
 
 type HTTPConfig struct {
@@ -42,6 +48,8 @@ type AuthConfig struct {
 
 type OTPConfig struct {
 	TTLSeconds int
+	// MaxAttempts is the Redis otp_fail:{user_id} counter threshold (INCR per wrong guess when an OTP exists).
+	// When the counter is >= MaxAttempts, the wallet is set to FROZEN. Default 5.
 	MaxAttempts int
 }
 
@@ -82,10 +90,8 @@ func FromEnv() Config {
 			DB:       intEnvOrDefault("REDIS_DB", 0),
 			Enabled:  envOrDefault("REDIS_ENABLED", "false") == "true",
 		},
-		Limits: LimitsConfig{
-			DailyVolumeLimitCents:  int64EnvOrDefault("WALLET_DAILY_VOLUME_LIMIT_CENTS", 0),
-			WeeklyVolumeLimitCents: int64EnvOrDefault("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", 0),
-		},
+		Limits: limitsFromEnv(),
+		WalletUnfreezeAllowNonLoopback: strings.EqualFold(os.Getenv("WALLET_UNFREEZE_ALLOW_NON_LOOPBACK"), "true"),
 	}
 }
 
@@ -118,5 +124,24 @@ func int64EnvOrDefault(key string, def int64) int64 {
 		return def
 	}
 	return n
+}
+
+func limitsFromEnv() LimitsConfig {
+	dd := int64EnvOrDefault("WALLET_DAILY_DEPOSIT_LIMIT_CENTS", 0)
+	wd := int64EnvOrDefault("WALLET_WEEKLY_DEPOSIT_LIMIT_CENTS", 0)
+	dwd := int64EnvOrDefault("WALLET_DAILY_WITHDRAW_LIMIT_CENTS", 0)
+	wwd := int64EnvOrDefault("WALLET_WEEKLY_WITHDRAW_LIMIT_CENTS", 0)
+	legacyD := int64EnvOrDefault("WALLET_DAILY_VOLUME_LIMIT_CENTS", 0)
+	legacyW := int64EnvOrDefault("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", 0)
+	if dd == 0 && wd == 0 && dwd == 0 && wwd == 0 && (legacyD > 0 || legacyW > 0) {
+		dd, dwd = legacyD, legacyD
+		wd, wwd = legacyW, legacyW
+	}
+	return LimitsConfig{
+		DailyDepositLimitCents:   dd,
+		WeeklyDepositLimitCents:  wd,
+		DailyWithdrawLimitCents:  dwd,
+		WeeklyWithdrawLimitCents: wwd,
+	}
 }
 

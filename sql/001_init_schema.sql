@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS `wallet` (
 CREATE TABLE IF NOT EXISTS `transaction` (
   `transaction_id` CHAR(36) NOT NULL,
   `wallet_id` CHAR(36) NOT NULL,
-  `type` ENUM('DEPOSIT', 'WITHDRAWAL', 'TRANSFER') NOT NULL,
+  `type` ENUM('DEPOSIT', 'WITHDRAWAL') NOT NULL,
   `amount_cents` BIGINT NOT NULL,
   `status` ENUM('PENDING', 'COMPLETED', 'FAILED', 'REVERSED') NOT NULL DEFAULT 'PENDING',
   `idempotency_key` VARCHAR(128) NOT NULL,

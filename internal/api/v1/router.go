@@ -13,6 +13,7 @@ import (
 	"digital-wallet-prototype-go/internal/store"
 	"digital-wallet-prototype-go/internal/transaction"
 	"digital-wallet-prototype-go/internal/user"
+	"digital-wallet-prototype-go/internal/volumeredis"
 	"digital-wallet-prototype-go/internal/wallet"
 
 	"github.com/gin-gonic/gin"
@@ -31,7 +32,8 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 	api := r.Group("/api/v1")
 
 	redisStore := store.NewRedis(cfg.Redis)
-	otpSvc := otp.New(cfg.OTP, redisStore.Client())
+	rdb := redisStore.Client()
+	otpSvc := otp.New(cfg.OTP, rdb)
 
 	uRepo := user.NewRepo(db)
 	wRepo := wallet.NewRepo(db)
@@ -49,6 +51,50 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			return
 		}
 		c.JSON(http.StatusOK, w)
+	})
+
+	// Dev/testing only: loopback TCP peer, or WALLET_UNFREEZE_ALLOW_NON_LOOPBACK (e.g. Docker port publish).
+	api.POST("/wallet/unfreeze", func(c *gin.Context) {
+		if !WalletUnfreezeRequestRemoteOK(c, cfg.WalletUnfreezeAllowNonLoopback) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "unfreeze is only allowed from localhost (loopback), or set WALLET_UNFREEZE_ALLOW_NON_LOOPBACK=true when the peer is not loopback (e.g. Docker)"})
+			return
+		}
+		ctx := c.Request.Context()
+		userID := c.GetString("user_id")
+		w, err := wRepo.GetByUserID(ctx, userID)
+		if err == wallet.ErrNotFound {
+			c.JSON(http.StatusNotFound, gin.H{"error": "wallet not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+			return
+		}
+		switch w.Status {
+		case "FROZEN":
+			if err := wRepo.SetStatus(ctx, w.WalletID, "ACTIVE"); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+				return
+			}
+			w, err = wRepo.GetByUserID(ctx, userID)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+				return
+			}
+			if err := otpSvc.ResetOTPFailureCount(ctx, userID); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"message": "wallet unfrozen", "wallet": w})
+		case "ACTIVE":
+			if err := otpSvc.ResetOTPFailureCount(ctx, userID); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"message": "wallet already active", "wallet": w})
+		default:
+			c.JSON(http.StatusBadRequest, gin.H{"error": "wallet cannot be unfrozen from status " + w.Status})
+		}
 	})
 
 	api.POST("/wallet", func(c *gin.Context) {
@@ -127,6 +173,9 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
+		if respondIfWalletFrozen(c, w) {
+			return
+		}
 
 		// Idempotency via transaction table unique key.
 		existing, err := tRepo.GetByIdempotencyKey(ctx, idemKey)
@@ -151,8 +200,17 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			return
 		}
 
-		if limErr := enforceVolumeLimits(ctx, tRepo, cfg.Limits, w.WalletID, req.AmountCents); limErr != nil {
-			respondVolumeLimitError(c, limErr)
+		var vol *volumeredis.Reservation
+		volumeCommitted := false
+		defer func() {
+			if !volumeCommitted && vol != nil {
+				_ = vol.Release(ctx)
+			}
+		}()
+
+		vol, limErr := beginVolumeLimit(ctx, rdb, userID, tRepo, cfg.Limits, w.WalletID, req.AmountCents, volumeredis.KindDeposit)
+		if limErr != nil {
+			respondVolumeLimitError(c, limErr, volumeredis.KindDeposit)
 			return
 		}
 
@@ -199,6 +257,10 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 		if err := tRepo.Create(ctx, tx, t); err != nil {
 			// If duplicate idempotency key raced, surface consistent response.
 			if existing2, getErr := tRepo.GetByIdempotencyKey(ctx, idemKey); getErr == nil {
+				if vol != nil {
+					_ = vol.Release(ctx)
+				}
+				volumeCommitted = true
 				_ = tx.Commit()
 				c.JSON(http.StatusOK, transactionWithGateway{Transaction: existing2, GatewayPaymentID: gRes.GatewayPaymentID})
 				return
@@ -211,6 +273,7 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
+		volumeCommitted = true
 		created, _ := tRepo.GetByIdempotencyKey(ctx, idemKey)
 		c.JSON(http.StatusCreated, transactionWithGateway{Transaction: created, GatewayPaymentID: gRes.GatewayPaymentID})
 	})
@@ -223,8 +286,16 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			return
 		}
 		// Ensure wallet exists (high-risk op: avoid leaking whether a user exists without wallet)
-		if _, err := wRepo.GetByUserID(c.Request.Context(), userID); err != nil {
+		w, err := wRepo.GetByUserID(c.Request.Context(), userID)
+		if err == wallet.ErrNotFound {
 			c.JSON(http.StatusNotFound, gin.H{"error": "wallet not found"})
+			return
+		}
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+			return
+		}
+		if respondIfWalletFrozen(c, w) {
 			return
 		}
 		if err := otpSvc.Request(c.Request.Context(), userID, email); err != nil {
@@ -262,6 +333,9 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
+		if respondIfWalletFrozen(c, w) {
+			return
+		}
 
 		existing, err := tRepo.GetByIdempotencyKey(ctx, idemKey)
 		if err == nil {
@@ -285,18 +359,35 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			return
 		}
 
-		if limErr := enforceVolumeLimits(ctx, tRepo, cfg.Limits, w.WalletID, req.AmountCents); limErr != nil {
-			respondVolumeLimitError(c, limErr)
-			return
-		}
-
-		ok, err := otpSvc.Verify(ctx, userID, strings.TrimSpace(req.OTPCode))
+		out, err := otpSvc.Verify(ctx, userID, strings.TrimSpace(req.OTPCode))
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
-		if !ok {
+		if out.TooManyWrongAttempts {
+			if err := wRepo.SetStatus(ctx, w.WalletID, "FROZEN"); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
+				return
+			}
+			c.JSON(http.StatusForbidden, gin.H{"error": "wallet frozen due to repeated failed OTP verification"})
+			return
+		}
+		if !out.OK {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid otp"})
+			return
+		}
+
+		var vol *volumeredis.Reservation
+		volumeCommitted := false
+		defer func() {
+			if !volumeCommitted && vol != nil {
+				_ = vol.Release(ctx)
+			}
+		}()
+
+		vol, limErr := beginVolumeLimit(ctx, rdb, userID, tRepo, cfg.Limits, w.WalletID, req.AmountCents, volumeredis.KindWithdraw)
+		if limErr != nil {
+			respondVolumeLimitError(c, limErr, volumeredis.KindWithdraw)
 			return
 		}
 
@@ -342,6 +433,10 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 		}
 		if err := tRepo.Create(ctx, tx, t); err != nil {
 			if existing2, getErr := tRepo.GetByIdempotencyKey(ctx, idemKey); getErr == nil {
+				if vol != nil {
+					_ = vol.Release(ctx)
+				}
+				volumeCommitted = true
 				_ = tx.Commit()
 				c.JSON(http.StatusOK, transactionWithGateway{Transaction: existing2, GatewayPayoutID: pRes.GatewayPayoutID})
 				return
@@ -354,11 +449,18 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
+		volumeCommitted = true
 		created, _ := tRepo.GetByIdempotencyKey(ctx, idemKey)
 		c.JSON(http.StatusCreated, transactionWithGateway{Transaction: created, GatewayPayoutID: pRes.GatewayPayoutID})
 	})
 
 	api.GET("/transactions", func(c *gin.Context) {
+		filters, page, pageSize, qErr := parseTransactionListQuery(c)
+		if qErr != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": qErr})
+			return
+		}
+
 		userID := c.GetString("user_id")
 		w, err := wRepo.GetByUserID(c.Request.Context(), userID)
 		if err == wallet.ErrNotFound {
@@ -369,7 +471,7 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
 		}
-		out, err := tRepo.ListByWalletID(c.Request.Context(), w.WalletID, 50)
+		out, err := tRepo.ListByWalletIDPage(c.Request.Context(), w.WalletID, filters, page, pageSize)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error"})
 			return
@@ -377,4 +479,3 @@ func Register(r gin.IRouter, cfg config.Config, db *sql.DB, gw paymentgateway.Ga
 		c.JSON(http.StatusOK, out)
 	})
 }
-

@@ -11,6 +11,13 @@ func TestFromEnv_defaults(t *testing.T) {
 	t.Setenv("OTP_MAX_ATTEMPTS", "")
 	t.Setenv("REDIS_ENABLED", "")
 	t.Setenv("REDIS_DB", "")
+	t.Setenv("WALLET_UNFREEZE_ALLOW_NON_LOOPBACK", "")
+	t.Setenv("WALLET_DAILY_DEPOSIT_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_DEPOSIT_LIMIT_CENTS", "")
+	t.Setenv("WALLET_DAILY_WITHDRAW_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_WITHDRAW_LIMIT_CENTS", "")
+	t.Setenv("WALLET_DAILY_VOLUME_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", "")
 
 	c := FromEnv()
 	if c.HTTP.Addr != ":8080" {
@@ -31,6 +38,9 @@ func TestFromEnv_defaults(t *testing.T) {
 	if c.Redis.DB != 0 {
 		t.Fatalf("Redis.DB = %d", c.Redis.DB)
 	}
+	if c.WalletUnfreezeAllowNonLoopback {
+		t.Fatal("WalletUnfreezeAllowNonLoopback should be false by default")
+	}
 }
 
 func TestFromEnv_overrides(t *testing.T) {
@@ -41,6 +51,13 @@ func TestFromEnv_overrides(t *testing.T) {
 	t.Setenv("REDIS_ENABLED", "true")
 	t.Setenv("REDIS_DB", "2")
 	t.Setenv("REDIS_ADDR", "redis:6379")
+	t.Setenv("WALLET_UNFREEZE_ALLOW_NON_LOOPBACK", "true")
+	t.Setenv("WALLET_DAILY_DEPOSIT_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_DEPOSIT_LIMIT_CENTS", "")
+	t.Setenv("WALLET_DAILY_WITHDRAW_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_WITHDRAW_LIMIT_CENTS", "")
+	t.Setenv("WALLET_DAILY_VOLUME_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", "")
 
 	c := FromEnv()
 	if c.HTTP.Addr != ":9090" {
@@ -55,6 +72,9 @@ func TestFromEnv_overrides(t *testing.T) {
 	if !c.Redis.Enabled || c.Redis.Addr != "redis:6379" || c.Redis.DB != 2 {
 		t.Fatalf("Redis = %+v", c.Redis)
 	}
+	if !c.WalletUnfreezeAllowNonLoopback {
+		t.Fatal("WalletUnfreezeAllowNonLoopback should be true when env set")
+	}
 }
 
 func TestIntEnvOrDefault_invalidFallsBack(t *testing.T) {
@@ -65,11 +85,34 @@ func TestIntEnvOrDefault_invalidFallsBack(t *testing.T) {
 	}
 }
 
-func TestFromEnv_limits(t *testing.T) {
-	t.Setenv("WALLET_DAILY_VOLUME_LIMIT_CENTS", "500000")
-	t.Setenv("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", "2000000")
+func TestFromEnv_limits_split(t *testing.T) {
+	t.Setenv("WALLET_DAILY_DEPOSIT_LIMIT_CENTS", "5000000")
+	t.Setenv("WALLET_WEEKLY_DEPOSIT_LIMIT_CENTS", "50000000")
+	t.Setenv("WALLET_DAILY_WITHDRAW_LIMIT_CENTS", "1000000")
+	t.Setenv("WALLET_WEEKLY_WITHDRAW_LIMIT_CENTS", "10000000")
+	t.Setenv("WALLET_DAILY_VOLUME_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", "")
 	c := FromEnv()
-	if c.Limits.DailyVolumeLimitCents != 500000 || c.Limits.WeeklyVolumeLimitCents != 2000000 {
-		t.Fatalf("Limits = %+v", c.Limits)
+	if c.Limits.DailyDepositLimitCents != 5_000_000 || c.Limits.WeeklyDepositLimitCents != 50_000_000 {
+		t.Fatalf("deposit Limits = %+v", c.Limits)
+	}
+	if c.Limits.DailyWithdrawLimitCents != 1_000_000 || c.Limits.WeeklyWithdrawLimitCents != 10_000_000 {
+		t.Fatalf("withdraw Limits = %+v", c.Limits)
+	}
+}
+
+func TestFromEnv_limits_legacyVolumeAppliesToBoth(t *testing.T) {
+	t.Setenv("WALLET_DAILY_DEPOSIT_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_DEPOSIT_LIMIT_CENTS", "")
+	t.Setenv("WALLET_DAILY_WITHDRAW_LIMIT_CENTS", "")
+	t.Setenv("WALLET_WEEKLY_WITHDRAW_LIMIT_CENTS", "")
+	t.Setenv("WALLET_DAILY_VOLUME_LIMIT_CENTS", "111")
+	t.Setenv("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", "222")
+	c := FromEnv()
+	if c.Limits.DailyDepositLimitCents != 111 || c.Limits.DailyWithdrawLimitCents != 111 {
+		t.Fatalf("legacy daily = %+v", c.Limits)
+	}
+	if c.Limits.WeeklyDepositLimitCents != 222 || c.Limits.WeeklyWithdrawLimitCents != 222 {
+		t.Fatalf("legacy weekly = %+v", c.Limits)
 	}
 }

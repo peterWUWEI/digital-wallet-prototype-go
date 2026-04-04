@@ -68,3 +68,12 @@ func (r *Repo) Create(ctx context.Context, tx *sql.Tx, walletID, userID string) 
 	return err
 }
 
+// SetStatus updates wallet status (e.g. ACTIVE, FROZEN).
+func (r *Repo) SetStatus(ctx context.Context, walletID, status string) error {
+	_, err := r.db.ExecContext(ctx, `
+		UPDATE wallet SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE wallet_id = ?`,
+		status, walletID,
+	)
+	return err
+}
+

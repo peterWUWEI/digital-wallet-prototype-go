@@ -17,6 +17,10 @@ import (
 func main() {
 	config.LoadDotEnv()
 	cfg := config.FromEnv()
+	log.Printf("wallet limits (cents, 0=off): deposit daily/weekly %d/%d, withdraw daily/weekly %d/%d; redis=%v",
+		cfg.Limits.DailyDepositLimitCents, cfg.Limits.WeeklyDepositLimitCents,
+		cfg.Limits.DailyWithdrawLimitCents, cfg.Limits.WeeklyWithdrawLimitCents,
+		cfg.Redis.Enabled)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
