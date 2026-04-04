@@ -42,6 +42,23 @@ func (r *Repo) GetByUserID(ctx context.Context, userID string) (Wallet, error) {
 	return w, nil
 }
 
+// GetByUserIDTx returns the wallet for userID using an open transaction (same visibility as subsequent writes in that tx).
+func (r *Repo) GetByUserIDTx(ctx context.Context, tx *sql.Tx, userID string) (Wallet, error) {
+	var w Wallet
+	err := tx.QueryRowContext(ctx, `
+		SELECT wallet_id, user_id, balance_cents, status, created_at, updated_at
+		FROM wallet
+		WHERE user_id = ?`, userID,
+	).Scan(&w.WalletID, &w.UserID, &w.BalanceCents, &w.Status, &w.CreatedAt, &w.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Wallet{}, ErrNotFound
+	}
+	if err != nil {
+		return Wallet{}, err
+	}
+	return w, nil
+}
+
 func (r *Repo) Create(ctx context.Context, tx *sql.Tx, walletID, userID string) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO wallet (wallet_id, user_id, balance_cents, status, created_at, updated_at)

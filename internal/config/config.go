@@ -6,11 +6,19 @@ import (
 )
 
 type Config struct {
-	HTTP HTTPConfig
-	DB   DBConfig
-	Auth AuthConfig
-	OTP  OTPConfig
-	Redis RedisConfig
+	HTTP   HTTPConfig
+	DB     DBConfig
+	Auth   AuthConfig
+	OTP    OTPConfig
+	Redis  RedisConfig
+	Limits LimitsConfig
+}
+
+// LimitsConfig caps total COMPLETED deposit+withdrawal volume per wallet (amount_cents summed).
+// Zero values disable that limit.
+type LimitsConfig struct {
+	DailyVolumeLimitCents  int64
+	WeeklyVolumeLimitCents int64
 }
 
 type HTTPConfig struct {
@@ -44,6 +52,8 @@ type RedisConfig struct {
 	Enabled  bool
 }
 
+// FromEnv builds configuration from environment variables. For local development, call
+// LoadDotEnv() first so variables from a project-root .env file are available.
 func FromEnv() Config {
 	return Config{
 		HTTP: HTTPConfig{
@@ -72,6 +82,10 @@ func FromEnv() Config {
 			DB:       intEnvOrDefault("REDIS_DB", 0),
 			Enabled:  envOrDefault("REDIS_ENABLED", "false") == "true",
 		},
+		Limits: LimitsConfig{
+			DailyVolumeLimitCents:  int64EnvOrDefault("WALLET_DAILY_VOLUME_LIMIT_CENTS", 0),
+			WeeklyVolumeLimitCents: int64EnvOrDefault("WALLET_WEEKLY_VOLUME_LIMIT_CENTS", 0),
+		},
 	}
 }
 
@@ -88,6 +102,18 @@ func intEnvOrDefault(key string, def int) int {
 		return def
 	}
 	n, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return n
+}
+
+func int64EnvOrDefault(key string, def int64) int64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return def
 	}

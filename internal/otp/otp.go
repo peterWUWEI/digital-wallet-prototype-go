@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -74,9 +76,12 @@ func (s *Service) Verify(ctx context.Context, userID, code string) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		var stored string
-		var attempts int
-		_, _ = fmt.Sscanf(val, "%[^|]|%d", &stored, &attempts)
+		parts := strings.SplitN(val, "|", 2)
+		if len(parts) != 2 {
+			return false, nil
+		}
+		stored := parts[0]
+		attempts, _ := strconv.Atoi(parts[1])
 
 		if attempts >= s.cfg.MaxAttempts {
 			_ = s.redis.Del(ctx, key).Err()

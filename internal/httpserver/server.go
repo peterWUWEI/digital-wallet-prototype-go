@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"digital-wallet-prototype-go/internal/api/v1"
+	"digital-wallet-prototype-go/internal/apidocs"
 	"digital-wallet-prototype-go/internal/auth"
 	"digital-wallet-prototype-go/internal/config"
 	dbconn "digital-wallet-prototype-go/internal/db"
+	"digital-wallet-prototype-go/internal/paymentgateway"
 
 	"github.com/gin-gonic/gin"
 )
@@ -18,12 +20,7 @@ func New(cfg config.Config, db *sql.DB) *http.Server {
 	r := gin.New()
 	r.Use(gin.Recovery())
 
-	auther, err := auth.New(cfg.Auth)
-	if err != nil {
-		// Fail closed: if auth config is invalid we should not start accepting traffic.
-		panic(err)
-	}
-	r.Use(auther.Middleware())
+	apidocs.Register(r)
 
 	r.GET("/health", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 500*time.Millisecond)
@@ -36,7 +33,17 @@ func New(cfg config.Config, db *sql.DB) *http.Server {
 		c.String(http.StatusOK, "database is connected, the service is listening at port 8080")
 	})
 
-	v1.Register(r, cfg, db)
+	mockPSP := paymentgateway.NewMock()
+	paymentgateway.RegisterMockHTTP(r.Group("/mock/payment-gateway/v1"), mockPSP)
+
+	auther, err := auth.New(cfg.Auth)
+	if err != nil {
+		// Fail closed: if auth config is invalid we should not start accepting traffic.
+		panic(err)
+	}
+	protected := r.Group("")
+	protected.Use(auther.Middleware())
+	v1.Register(protected, cfg, db, mockPSP)
 
 	return &http.Server{
 		Addr:              cfg.HTTP.Addr,

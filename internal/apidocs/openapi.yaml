@@ -1,0 +1,449 @@
+openapi: 3.0.3
+info:
+  title: Digital Wallet API
+  description: |
+    Prototype digital wallet HTTP API. Authenticated routes require `Authorization: Bearer <JWT>`.
+    HS256 dev tokens can be generated with `go run ./scripts/gen_jwt.go` (reads `.env`).
+  version: 1.0.0
+
+servers:
+  - url: /
+    description: Current host (e.g. http://localhost:8080)
+
+tags:
+  - name: Health
+  - name: Wallet
+  - name: Transactions
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT with `sub` (user id) and usually `email` for withdraw OTP.
+
+  schemas:
+    ErrorBody:
+      type: object
+      properties:
+        error:
+          type: string
+      required: [error]
+
+    Wallet:
+      type: object
+      properties:
+        wallet_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        balance_cents:
+          type: integer
+          format: int64
+        status:
+          type: string
+          example: ACTIVE
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    MoneyBody:
+      type: object
+      required: [amount_cents]
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+          description: Amount in minor units (cents); must be positive.
+
+    WithdrawBody:
+      type: object
+      required: [amount_cents, otp_code]
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+        otp_code:
+          type: string
+          description: Six-digit code from POST /wallet/withdraw/otp (also logged in dev).
+
+    Transaction:
+      type: object
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        wallet_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [DEPOSIT, WITHDRAWAL, TRANSFER]
+        amount_cents:
+          type: integer
+          format: int64
+        status:
+          type: string
+          example: COMPLETED
+        idempotency_key:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    TransactionWithGateway:
+      allOf:
+        - $ref: '#/components/schemas/Transaction'
+        - type: object
+          properties:
+            gateway_payment_id:
+              type: string
+              description: Present on deposit responses.
+            gateway_payout_id:
+              type: string
+              description: Present on withdrawal responses.
+
+    OTPSent:
+      type: object
+      properties:
+        status:
+          type: string
+          example: otp_sent
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness / DB connectivity
+      description: Returns plain text. Does not require authentication.
+      responses:
+        '200':
+          description: Database reachable
+          content:
+            text/plain:
+              schema:
+                type: string
+              examples:
+                ok:
+                  value: database is connected, the service is listening at port 8080
+        '503':
+          description: Database not reachable
+          content:
+            text/plain:
+              schema:
+                type: string
+              examples:
+                down:
+                  value: database is not connected
+
+  /api/v1/wallet:
+    get:
+      tags: [Wallet]
+      summary: Get current user's wallet
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Wallet found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+              examples:
+                sample:
+                  value:
+                    wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                    user_id: '11111111-1111-1111-1111-111111111111'
+                    balance_cents: 2500
+                    status: ACTIVE
+                    created_at: '2026-04-01T10:00:00Z'
+                    updated_at: '2026-04-04T12:30:00Z'
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                sample:
+                  value:
+                    error: missing Authorization header
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+
+    post:
+      tags: [Wallet]
+      summary: Create wallet
+      description: Ensures the user row exists and creates one wallet. Each user may have at most one wallet; a second attempt returns 409.
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: New wallet created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+              examples:
+                sample:
+                  value:
+                    wallet_id: bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+                    user_id: '11111111-1111-1111-1111-111111111111'
+                    balance_cents: 0
+                    status: ACTIVE
+                    created_at: '2026-04-04T12:00:00Z'
+                    updated_at: '2026-04-04T12:00:00Z'
+        '409':
+          description: User already has a wallet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                sample:
+                  value:
+                    error: existing wallet found, you cannot own more than one wallet.
+
+  /api/v1/wallet/deposit:
+    post:
+      tags: [Wallet]
+      summary: Deposit funds (mock PSP + ledger)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+          example: deposit-550e8400-e29b
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoneyBody'
+            examples:
+              twentyFiveDollars:
+                summary: $25.00
+                value:
+                  amount_cents: 2500
+              oneCent:
+                value:
+                  amount_cents: 1
+      responses:
+        '201':
+          description: Deposit completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionWithGateway'
+              examples:
+                sample:
+                  value:
+                    transaction_id: cccccccc-cccc-cccc-cccc-cccccccccccc
+                    wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                    type: DEPOSIT
+                    amount_cents: 2500
+                    status: COMPLETED
+                    idempotency_key: deposit-550e8400-e29b
+                    created_at: '2026-04-04T12:05:00Z'
+                    gateway_payment_id: mock_chg_abc12345-6789-4abc-def0-123456789abc
+        '200':
+          description: Idempotent replay (same key and payload)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionWithGateway'
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                negative:
+                  value:
+                    error: amount_cents cannot be negative
+                limit:
+                  value:
+                    error: daily transaction limit reached; please try again tomorrow
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+        '409':
+          description: Idempotency key reused with different payload
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: idempotency key reused with different payload
+        '502':
+          description: Payment gateway declined or error
+        '504':
+          description: Payment gateway timeout
+
+  /api/v1/wallet/withdraw/otp:
+    post:
+      tags: [Wallet]
+      summary: Request OTP for withdrawal
+      description: Requires `email` claim in JWT. OTP is logged in dev when Redis/email is not fully configured.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OTPSent'
+              examples:
+                sample:
+                  value:
+                    status: otp_sent
+        '400':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: missing email claim in token
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+
+  /api/v1/wallet/withdraw:
+    post:
+      tags: [Wallet]
+      summary: Withdraw funds (OTP + mock PSP + ledger)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+          example: withdraw-8a72f4e1-99cc
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WithdrawBody'
+            examples:
+              sample:
+                value:
+                  amount_cents: 500
+                  otp_code: '123456'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionWithGateway'
+              examples:
+                sample:
+                  value:
+                    transaction_id: dddddddd-dddd-dddd-dddd-dddddddddddd
+                    wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                    type: WITHDRAWAL
+                    amount_cents: 500
+                    status: COMPLETED
+                    idempotency_key: withdraw-8a72f4e1-99cc
+                    created_at: '2026-04-04T12:10:00Z'
+                    gateway_payout_id: mock_po_fedcba09-8765-4321-fedc-ba0987654321
+        '200':
+          description: Idempotent replay
+        '400':
+          content:
+            application/json:
+              examples:
+                insufficient:
+                  value:
+                    error: insufficient balance; withdrawal would result in a negative balance
+        '401':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: invalid otp
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+        '409':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: idempotency key reused with different payload
+        '502':
+          description: Payment gateway declined or error
+        '504':
+          description: Payment gateway timeout
+
+  /api/v1/transactions:
+    get:
+      tags: [Transactions]
+      summary: List recent transactions for the wallet
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Newest first (limit 50)
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Transaction'
+              examples:
+                sample:
+                  value:
+                    - transaction_id: dddddddd-dddd-dddd-dddd-dddddddddddd
+                      wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                      type: WITHDRAWAL
+                      amount_cents: 500
+                      status: COMPLETED
+                      idempotency_key: withdraw-8a72f4e1-99cc
+                      created_at: '2026-04-04T12:10:00Z'
+                    - transaction_id: cccccccc-cccc-cccc-cccc-cccccccccccc
+                      wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                      type: DEPOSIT
+                      amount_cents: 2500
+                      status: COMPLETED
+                      idempotency_key: deposit-550e8400-e29b
+                      created_at: '2026-04-04T12:05:00Z'
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found

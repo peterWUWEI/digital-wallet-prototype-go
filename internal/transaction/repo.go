@@ -82,3 +82,21 @@ func (r *Repo) ListByWalletID(ctx context.Context, walletID string, limit int) (
 	return out, nil
 }
 
+// SumCompletedVolumeSince returns the sum of amount_cents for COMPLETED DEPOSIT and WITHDRAWAL rows since since (inclusive), UTC wall time from DB.
+func (r *Repo) SumCompletedVolumeSince(ctx context.Context, walletID string, since time.Time) (int64, error) {
+	var sum int64
+	err := r.db.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(amount_cents), 0)
+		FROM transaction
+		WHERE wallet_id = ?
+		  AND status = 'COMPLETED'
+		  AND type IN ('DEPOSIT', 'WITHDRAWAL')
+		  AND created_at >= ?`,
+		walletID, since,
+	).Scan(&sum)
+	if err != nil {
+		return 0, err
+	}
+	return sum, nil
+}
+

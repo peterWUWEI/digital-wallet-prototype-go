@@ -5,10 +5,14 @@ import (
 	"os"
 	"time"
 
+	"digital-wallet-prototype-go/internal/config"
+
 	"github.com/golang-jwt/jwt/v5"
 )
 
 func main() {
+	config.LoadDotEnv()
+
 	secret := os.Getenv("JWT_HS256_SECRET")
 	if secret == "" {
 		secret = "dev-secret"

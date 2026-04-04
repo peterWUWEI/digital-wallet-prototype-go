@@ -8,9 +8,22 @@ go run ./cmd/api
 
 By default it listens on `:8080`.
 
+### Swagger / OpenAPI
+
+Interactive docs (Swagger UI) and the machine-readable spec:
+
+- **UI:** [http://localhost:8080/docs](http://localhost:8080/docs)
+- **OpenAPI 3 YAML:** [http://localhost:8080/openapi.yaml](http://localhost:8080/openapi.yaml)
+
+No authentication is required to view these. Each operation in the spec includes **sample requests and responses**.
+
 ### Auth (JWT)
 
-All endpoints require `Authorization: Bearer <token>`.
+These routes require `Authorization: Bearer <token>`:
+
+- All of `/api/v1/*`
+
+Public routes (no JWT): `GET /health`, `GET /docs`, `GET /openapi.yaml`, and `/mock/payment-gateway/v1/*`.
 
 Supported verification modes:
 
@@ -24,7 +37,7 @@ The service expects:
 
 ### API routes (v1)
 
-- `POST /api/v1/wallet` (requires `Idempotency-Key`)
+- `POST /api/v1/wallet` (one wallet per user; returns 409 if a wallet already exists)
 - `GET /api/v1/wallet`
 - `POST /api/v1/wallet/deposit` (requires `Idempotency-Key`)
 - `POST /api/v1/wallet/withdraw/otp`
