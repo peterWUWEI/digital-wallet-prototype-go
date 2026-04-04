@@ -7,7 +7,7 @@ info:
 
     **Transaction list:** `GET /api/v1/transactions` returns a paginated object (`items`, `page`, `page_size`, `total`).
     Optional filters: `type`, `created_from` / `created_to` (RFC3339), `min_amount_cents` / `max_amount_cents`.
-    Defaults: `page=1`, `page_size=50` (maximum 200). Results are newest first.
+    Defaults: `page=1`, `page_size=10` (maximum 100). Results are newest first.
   version: 1.0.0
 
 servers:
@@ -127,7 +127,7 @@ components:
         page_size:
           type: integer
           minimum: 1
-          maximum: 200
+          maximum: 100
         total:
           type: integer
           format: int64
@@ -562,7 +562,7 @@ paths:
       description: |
         Returns the authenticated user's wallet transactions, **newest first**.
 
-        **Pagination:** `page` is 1-based. `page_size` defaults to **50** and cannot exceed **200**.
+        **Pagination:** `page` is 1-based. `page_size` defaults to **10** and cannot exceed **100**.
         **`total`** is the number of rows matching the current filters (across all pages), not just this page.
 
         **Filters (all optional):** combine as needed. Invalid combinations (e.g. `created_to` before `created_from`,
@@ -582,12 +582,12 @@ paths:
           example: 1
         - name: page_size
           in: query
-          description: Rows per page (default 50, max 200)
+          description: Rows per page (default 10, max 100)
           schema:
             type: integer
             minimum: 1
-            maximum: 200
-          example: 50
+            maximum: 100
+          example: 10
         - name: type
           in: query
           description: Restrict to one ledger type (case-insensitive; stored as uppercase)
@@ -635,7 +635,7 @@ paths:
                   summary: Default page size, no filters
                   value:
                     page: 1
-                    page_size: 50
+                    page_size: 10
                     total: 2
                     items:
                       - transaction_id: dddddddd-dddd-dddd-dddd-dddddddddddd
@@ -678,9 +678,9 @@ paths:
                   value:
                     error: invalid page; must be a positive integer
                 badPageSize:
-                  summary: page_size out of range (must be 1–200)
+                  summary: page_size out of range (must be 1–100)
                   value:
-                    error: invalid page_size; must be between 1 and 200
+                    error: invalid page_size; must be between 1 and 100
                 badType:
                   summary: type must be DEPOSIT or WITHDRAWAL
                   value:

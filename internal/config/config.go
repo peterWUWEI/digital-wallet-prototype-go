@@ -48,8 +48,9 @@ type AuthConfig struct {
 
 type OTPConfig struct {
 	TTLSeconds int
-	// MaxAttempts is the Redis otp_fail:{user_id} counter threshold (INCR per wrong guess when an OTP exists).
-	// When the counter is >= MaxAttempts, the wallet is set to FROZEN. Default 5.
+	// MaxAttempts is the wrong-OTP counter threshold (Redis otp_fail:{user_id} or in-memory).
+	// Each consecutive invalid non-empty OTP verify increments the counter, even if no OTP is cached.
+	// When the counter reaches MaxAttempts, the wallet is set to FROZEN. Default 5.
 	MaxAttempts int
 }
 

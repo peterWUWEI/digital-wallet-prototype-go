@@ -617,7 +617,7 @@ func TestAPI_GET_transactions(t *testing.T) {
 		WithArgs(testWalletID).
 		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(int64(0)))
 	mock.ExpectQuery("(?s)SELECT .+ FROM transaction WHERE wallet_id = \\? ORDER BY created_at DESC LIMIT \\? OFFSET \\?").
-		WithArgs(testWalletID, 50, 0).
+		WithArgs(testWalletID, 10, 0).
 		WillReturnRows(emptyTx)
 
 	r := testRouter(t, db)

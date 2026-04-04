@@ -18,7 +18,7 @@ func TestParseTransactionListQuery_defaults(t *testing.T) {
 	if errMsg != "" {
 		t.Fatal(errMsg)
 	}
-	if page != 1 || size != 50 || f.Type != "" {
+	if page != 1 || size != 10 || f.Type != "" {
 		t.Fatalf("page=%d size=%d f=%+v", page, size, f)
 	}
 }
@@ -52,7 +52,7 @@ func TestParseTransactionListQuery_errors(t *testing.T) {
 		{"/api/v1/transactions?page=0"},
 		{"/api/v1/transactions?page=abc"},
 		{"/api/v1/transactions?page_size=0"},
-		{"/api/v1/transactions?page_size=201"},
+		{"/api/v1/transactions?page_size=101"},
 		{"/api/v1/transactions?type=FOO"},
 		{"/api/v1/transactions?created_from=not-a-date"},
 		{"/api/v1/transactions?created_from=2026-02-01T00:00:00Z&created_to=2026-01-01T00:00:00Z"},

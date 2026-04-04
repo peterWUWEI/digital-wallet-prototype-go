@@ -37,8 +37,9 @@ type failCounter struct {
 // VerifyOutcome is the result of verifying a withdraw OTP.
 type VerifyOutcome struct {
 	OK bool
-	// TooManyWrongAttempts is true when otp_fail count for user_id reached MaxAttempts (default 5);
-	// OTP keys are cleared and the wallet should be frozen.
+	// TooManyWrongAttempts is true when consecutive invalid (non-empty) OTP attempts for user_id
+	// reached MaxAttempts (default 5), whether or not an OTP was present in Redis/memory.
+	// OTP and failure keys are cleared and the wallet should be frozen.
 	TooManyWrongAttempts bool
 }
 
@@ -98,14 +99,14 @@ func (s *Service) verifyRedis(ctx context.Context, userID, code string) (VerifyO
 	key := otpKey(userID)
 	val, err := s.redis.Get(ctx, key).Result()
 	if err == redis.Nil {
-		return VerifyOutcome{}, nil
+		return s.redisIncrFailureAndMaybeLock(ctx, userID, key)
 	}
 	if err != nil {
 		return VerifyOutcome{}, err
 	}
 	stored := parseStoredOTPCode(val)
 	if stored == "" {
-		return VerifyOutcome{}, nil
+		return s.redisIncrFailureAndMaybeLock(ctx, userID, key)
 	}
 
 	if stored == code {
@@ -154,9 +155,13 @@ func (s *Service) verifyMemory(userID, code string) VerifyOutcome {
 	defer s.mu.Unlock()
 
 	rec, ok := s.mem[userID]
-	if !ok || time.Now().After(rec.Expires) {
-		delete(s.mem, userID)
-		return VerifyOutcome{}
+	validOTP := ok && !time.Now().After(rec.Expires)
+
+	if !validOTP {
+		if ok {
+			delete(s.mem, userID)
+		}
+		return s.memoryIncrFailureLocked(userID, ttl, threshold)
 	}
 
 	if rec.Code == code {
@@ -165,6 +170,12 @@ func (s *Service) verifyMemory(userID, code string) VerifyOutcome {
 		return VerifyOutcome{OK: true}
 	}
 
+	return s.memoryIncrFailureLocked(userID, ttl, threshold)
+}
+
+// memoryIncrFailureLocked increments the per-user wrong-OTP counter (caller must hold s.mu).
+// It clears mem[userID] and memFail[userID] when MaxAttempts is reached.
+func (s *Service) memoryIncrFailureLocked(userID string, ttl time.Duration, threshold int) VerifyOutcome {
 	now := time.Now()
 	fc := s.memFail[userID]
 	if now.After(fc.until) {
