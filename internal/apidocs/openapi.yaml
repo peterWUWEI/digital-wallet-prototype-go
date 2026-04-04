@@ -1,0 +1,706 @@
+openapi: 3.0.3
+info:
+  title: Digital Wallet API
+  description: |
+    Prototype digital wallet HTTP API. Authenticated routes require `Authorization: Bearer <JWT>`.
+    HS256 dev tokens can be generated with `go run ./scripts/gen_jwt.go` (reads `.env`).
+
+    **Transaction list:** `GET /api/v1/transactions` returns a paginated object (`items`, `page`, `page_size`, `total`).
+    Optional filters: `type`, `created_from` / `created_to` (RFC3339), `min_amount_cents` / `max_amount_cents`.
+    Defaults: `page=1`, `page_size=50` (maximum 200). Results are newest first.
+  version: 1.0.0
+
+servers:
+  - url: /
+    description: Current host (e.g. http://localhost:8080)
+
+tags:
+  - name: Health
+  - name: Wallet
+  - name: Transactions
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT with `sub` (user id) and usually `email` for withdraw OTP.
+
+  schemas:
+    ErrorBody:
+      type: object
+      properties:
+        error:
+          type: string
+        remaining_volume_cents:
+          type: integer
+          format: int64
+          description: |
+            Present when **400** is returned because a **daily or weekly deposit/withdraw volume cap** would be exceeded
+            (`WALLET_*_DEPOSIT_LIMIT_CENTS` / `WALLET_*_WITHDRAW_LIMIT_CENTS`). Cents still allowed in that period **before**
+            this request (UTC calendar day or ISO week). Use with `limit_period` to interpret the window.
+        limit_period:
+          type: string
+          enum: [daily, weekly]
+          description: Which configured cap was hit when `remaining_volume_cents` is set.
+      required: [error]
+
+    Wallet:
+      type: object
+      properties:
+        wallet_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        balance_cents:
+          type: integer
+          format: int64
+        status:
+          type: string
+          example: ACTIVE
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    MoneyBody:
+      type: object
+      required: [amount_cents]
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+          description: Amount in minor units (cents); must be positive.
+
+    WithdrawBody:
+      type: object
+      required: [amount_cents, otp_code]
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+        otp_code:
+          type: string
+          description: Six-digit code from POST /wallet/withdraw/otp (also logged in dev).
+
+    Transaction:
+      type: object
+      properties:
+        transaction_id:
+          type: string
+          format: uuid
+        wallet_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [DEPOSIT, WITHDRAWAL]
+        amount_cents:
+          type: integer
+          format: int64
+        status:
+          type: string
+          example: COMPLETED
+        idempotency_key:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    PagedTransactionList:
+      type: object
+      required: [items, page, page_size, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Transaction'
+        page:
+          type: integer
+          minimum: 1
+          description: 1-based page index
+        page_size:
+          type: integer
+          minimum: 1
+          maximum: 200
+        total:
+          type: integer
+          format: int64
+          description: Total rows matching filters (all pages)
+
+    TransactionWithGateway:
+      allOf:
+        - $ref: '#/components/schemas/Transaction'
+        - type: object
+          properties:
+            gateway_payment_id:
+              type: string
+              description: Present on deposit responses.
+            gateway_payout_id:
+              type: string
+              description: Present on withdrawal responses.
+
+    OTPSent:
+      type: object
+      properties:
+        status:
+          type: string
+          example: otp_sent
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness / DB connectivity
+      description: Returns plain text. Does not require authentication.
+      responses:
+        '200':
+          description: Database reachable
+          content:
+            text/plain:
+              schema:
+                type: string
+              examples:
+                ok:
+                  value: database is connected, the service is listening at port 8080
+        '503':
+          description: Database not reachable
+          content:
+            text/plain:
+              schema:
+                type: string
+              examples:
+                down:
+                  value: database is not connected
+
+  /api/v1/wallet:
+    get:
+      tags: [Wallet]
+      summary: Get current user's wallet
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Wallet found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+              examples:
+                sample:
+                  value:
+                    wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                    user_id: '11111111-1111-1111-1111-111111111111'
+                    balance_cents: 2500
+                    status: ACTIVE
+                    created_at: '2026-04-01T10:00:00Z'
+                    updated_at: '2026-04-04T12:30:00Z'
+        '401':
+          description: Missing or invalid JWT
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                sample:
+                  value:
+                    error: missing Authorization header
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+
+    post:
+      tags: [Wallet]
+      summary: Create wallet
+      description: Ensures the user row exists and creates one wallet. Each user may have at most one wallet; a second attempt returns 409.
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: New wallet created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Wallet'
+              examples:
+                sample:
+                  value:
+                    wallet_id: bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb
+                    user_id: '11111111-1111-1111-1111-111111111111'
+                    balance_cents: 0
+                    status: ACTIVE
+                    created_at: '2026-04-04T12:00:00Z'
+                    updated_at: '2026-04-04T12:00:00Z'
+        '409':
+          description: User already has a wallet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                sample:
+                  value:
+                    error: existing wallet found, you cannot own more than one wallet.
+
+  /api/v1/wallet/unfreeze:
+    post:
+      tags: [Wallet]
+      summary: Unfreeze wallet (localhost only, testing)
+      description: |
+        **Development and testing only.** By default the TCP peer must be loopback (`127.0.0.1` or `::1`); the server uses `RemoteAddr`, not `X-Forwarded-For`. With Docker published ports, the peer is usually the bridge (e.g. `172.17.0.1`), not loopback — set **`WALLET_UNFREEZE_ALLOW_NON_LOOPBACK=true`** for that case (dev-only). Requires JWT. Sets status from `FROZEN` to `ACTIVE`; if already `ACTIVE`, returns 200 with no database status update. On success it also clears the user's withdraw OTP wrong-attempt counter (`otp_fail:{user_id}` in Redis, or the in-memory equivalent).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Wallet unfrozen or already active
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message, wallet]
+                properties:
+                  message:
+                    type: string
+                    example: wallet unfrozen
+                  wallet:
+                    $ref: '#/components/schemas/Wallet'
+        '400':
+          description: Wallet status is not FROZEN or ACTIVE (e.g. CLOSED)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+        '403':
+          description: Request not from loopback
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                sample:
+                  value:
+                    error: unfreeze is only allowed from localhost (loopback), or set WALLET_UNFREEZE_ALLOW_NON_LOOPBACK=true when the peer is not loopback (e.g. Docker)
+        '404':
+          description: Wallet not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+
+  /api/v1/wallet/deposit:
+    post:
+      tags: [Wallet]
+      summary: Deposit funds (mock PSP + ledger)
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+          example: deposit-550e8400-e29b
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoneyBody'
+            examples:
+              twentyFiveDollars:
+                summary: $25.00
+                value:
+                  amount_cents: 2500
+              oneCent:
+                value:
+                  amount_cents: 1
+      responses:
+        '201':
+          description: Deposit completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionWithGateway'
+              examples:
+                sample:
+                  value:
+                    transaction_id: cccccccc-cccc-cccc-cccc-cccccccccccc
+                    wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                    type: DEPOSIT
+                    amount_cents: 2500
+                    status: COMPLETED
+                    idempotency_key: deposit-550e8400-e29b
+                    created_at: '2026-04-04T12:05:00Z'
+                    gateway_payment_id: mock_chg_abc12345-6789-4abc-def0-123456789abc
+        '200':
+          description: Idempotent replay (same key and payload)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionWithGateway'
+        '400':
+          description: |
+            Validation errors, or **daily/weekly volume limit** exceeded (see `remaining_volume_cents` and `limit_period` when applicable).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                negative:
+                  value:
+                    error: amount_cents cannot be negative
+                limit_daily:
+                  summary: Daily deposit cap (example)
+                  value:
+                    error: daily deposit limit reached; remaining volume for today (UTC) is 100 cents; please try a smaller amount or try again tomorrow
+                    remaining_volume_cents: 100
+                    limit_period: daily
+                limit_weekly:
+                  summary: Weekly deposit cap (example)
+                  value:
+                    error: weekly deposit limit reached; remaining volume for this week (UTC) is 2500 cents; please try a smaller amount or try again next week
+                    remaining_volume_cents: 2500
+                    limit_period: weekly
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+        '403':
+          description: Wallet is frozen (no deposits until status is restored)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                frozen:
+                  value:
+                    error: wallet is frozen
+        '409':
+          description: Idempotency key reused with different payload
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: idempotency key reused with different payload
+        '502':
+          description: Payment gateway declined or error
+        '504':
+          description: Payment gateway timeout
+
+  /api/v1/wallet/withdraw/otp:
+    post:
+      tags: [Wallet]
+      summary: Request OTP for withdrawal
+      description: |
+        Requires `email` claim in JWT. OTP is logged in dev when Redis/email is not fully configured.
+        Not available when the wallet status is **FROZEN** (e.g. after too many failed withdraw OTP attempts; see `OTP_MAX_ATTEMPTS`).
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OTPSent'
+              examples:
+                sample:
+                  value:
+                    status: otp_sent
+        '400':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: missing email claim in token
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+        '403':
+          description: Wallet is frozen
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                frozen:
+                  value:
+                    error: wallet is frozen
+
+  /api/v1/wallet/withdraw:
+    post:
+      tags: [Wallet]
+      summary: Withdraw funds (OTP + mock PSP + ledger)
+      description: |
+        After **OTP_MAX_ATTEMPTS** consecutive wrong OTP codes for the current OTP session, the wallet is set to **FROZEN**
+        and this endpoint responds with **403** until the wallet is unfrozen (out of scope for this prototype API).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+          example: withdraw-8a72f4e1-99cc
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WithdrawBody'
+            examples:
+              sample:
+                value:
+                  amount_cents: 500
+                  otp_code: '123456'
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionWithGateway'
+              examples:
+                sample:
+                  value:
+                    transaction_id: dddddddd-dddd-dddd-dddd-dddddddddddd
+                    wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                    type: WITHDRAWAL
+                    amount_cents: 500
+                    status: COMPLETED
+                    idempotency_key: withdraw-8a72f4e1-99cc
+                    created_at: '2026-04-04T12:10:00Z'
+                    gateway_payout_id: mock_po_fedcba09-8765-4321-fedc-ba0987654321
+        '200':
+          description: Idempotent replay
+        '400':
+          description: |
+            Insufficient balance, invalid request body, or **daily/weekly withdrawal volume limit** exceeded
+            (`remaining_volume_cents` and `limit_period` when the limit applies). Wrong OTP is **401**.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                insufficient:
+                  value:
+                    error: insufficient balance; withdrawal would result in a negative balance
+                limit_daily:
+                  summary: Daily withdrawal cap (example)
+                  value:
+                    error: daily withdrawal limit reached; remaining volume for today (UTC) is 100 cents; please try a smaller amount or try again tomorrow
+                    remaining_volume_cents: 100
+                    limit_period: daily
+                limit_weekly:
+                  summary: Weekly withdrawal cap (example)
+                  value:
+                    error: weekly withdrawal limit reached; remaining volume for this week (UTC) is 500 cents; please try a smaller amount or try again next week
+                    remaining_volume_cents: 500
+                    limit_period: weekly
+        '401':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: invalid otp
+        '403':
+          description: Wallet is frozen (generic) or frozen after failed OTP threshold
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                frozen:
+                  value:
+                    error: wallet is frozen
+                fraudFreeze:
+                  value:
+                    error: wallet frozen due to repeated failed OTP verification
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found
+        '409':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: idempotency key reused with different payload
+        '502':
+          description: Payment gateway declined or error
+        '504':
+          description: Payment gateway timeout
+
+  /api/v1/transactions:
+    get:
+      tags: [Transactions]
+      summary: List transactions for the wallet (paginated, filterable)
+      description: |
+        Returns the authenticated user's wallet transactions, **newest first**.
+
+        **Pagination:** `page` is 1-based. `page_size` defaults to **50** and cannot exceed **200**.
+        **`total`** is the number of rows matching the current filters (across all pages), not just this page.
+
+        **Filters (all optional):** combine as needed. Invalid combinations (e.g. `created_to` before `created_from`,
+        or `min_amount_cents` greater than `max_amount_cents`) return **400**.
+
+        Example query string:
+        `?page=2&page_size=25&type=DEPOSIT&created_from=2026-04-01T00:00:00Z&created_to=2026-04-30T23:59:59Z&min_amount_cents=100&max_amount_cents=10000`
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: page
+          in: query
+          description: 1-based page index (default 1)
+          schema:
+            type: integer
+            minimum: 1
+          example: 1
+        - name: page_size
+          in: query
+          description: Rows per page (default 50, max 200)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+          example: 50
+        - name: type
+          in: query
+          description: Restrict to one ledger type (case-insensitive; stored as uppercase)
+          schema:
+            type: string
+            enum: [DEPOSIT, WITHDRAWAL]
+          example: DEPOSIT
+        - name: created_from
+          in: query
+          description: Inclusive lower bound on `created_at` (RFC3339, e.g. Zulu)
+          schema:
+            type: string
+            format: date-time
+          example: '2026-04-01T00:00:00Z'
+        - name: created_to
+          in: query
+          description: Inclusive upper bound on `created_at` (RFC3339); must not be before `created_from` when both are set
+          schema:
+            type: string
+            format: date-time
+          example: '2026-04-30T23:59:59Z'
+        - name: min_amount_cents
+          in: query
+          description: Minimum `amount_cents` (inclusive)
+          schema:
+            type: integer
+            format: int64
+          example: 100
+        - name: max_amount_cents
+          in: query
+          description: Maximum `amount_cents` (inclusive); must be >= `min_amount_cents` when both are set
+          schema:
+            type: integer
+            format: int64
+          example: 10000
+      responses:
+        '200':
+          description: Paginated list; `items` may be empty if the page is beyond results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PagedTransactionList'
+              examples:
+                firstPage:
+                  summary: Default page size, no filters
+                  value:
+                    page: 1
+                    page_size: 50
+                    total: 2
+                    items:
+                      - transaction_id: dddddddd-dddd-dddd-dddd-dddddddddddd
+                        wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                        type: WITHDRAWAL
+                        amount_cents: 500
+                        status: COMPLETED
+                        idempotency_key: withdraw-8a72f4e1-99cc
+                        created_at: '2026-04-04T12:10:00Z'
+                      - transaction_id: cccccccc-cccc-cccc-cccc-cccccccccccc
+                        wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                        type: DEPOSIT
+                        amount_cents: 2500
+                        status: COMPLETED
+                        idempotency_key: deposit-550e8400-e29b
+                        created_at: '2026-04-04T12:05:00Z'
+                filteredPage:
+                  summary: Page 2 with filters (example shape)
+                  value:
+                    page: 2
+                    page_size: 25
+                    total: 60
+                    items:
+                      - transaction_id: eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee
+                        wallet_id: aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+                        type: DEPOSIT
+                        amount_cents: 1500
+                        status: COMPLETED
+                        idempotency_key: deposit-page2-example
+                        created_at: '2026-04-03T09:00:00Z'
+        '400':
+          description: Invalid query parameters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorBody'
+              examples:
+                badPage:
+                  summary: page not a positive integer
+                  value:
+                    error: invalid page; must be a positive integer
+                badPageSize:
+                  summary: page_size out of range (must be 1–200)
+                  value:
+                    error: invalid page_size; must be between 1 and 200
+                badType:
+                  summary: type must be DEPOSIT or WITHDRAWAL
+                  value:
+                    error: invalid type; use DEPOSIT or WITHDRAWAL
+                badCreatedFrom:
+                  summary: created_from not RFC3339
+                  value:
+                    error: invalid created_from; use RFC3339 datetime
+                badDateOrder:
+                  summary: created_to before created_from
+                  value:
+                    error: created_to must be on or after created_from
+                badAmountOrder:
+                  summary: min greater than max
+                  value:
+                    error: min_amount_cents cannot exceed max_amount_cents
+        '404':
+          content:
+            application/json:
+              examples:
+                sample:
+                  value:
+                    error: wallet not found

@@ -1,0 +1,73 @@
+services:
+  mysql:
+    build:
+      context: .
+      dockerfile: Dockerfile.mysql
+    container_name: digital-wallet-mysql
+    ports:
+      - "3306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: digital_wallet
+      MYSQL_USER: app
+      MYSQL_PASSWORD: app
+      TZ: UTC
+    command: >
+      --default-authentication-plugin=mysql_native_password
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_0900_ai_ci
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    container_name: digital-wallet-redis
+    ports:
+      - "6379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: digital-wallet-api
+    ports:
+      - "8080:8080"
+    # Loads project-root `.env` into the container. `environment` below overrides DB_HOST/Redis/JWT so local `.env`
+    # (e.g. DB_HOST=127.0.0.1 for go run) still works when the API runs against compose services.
+    env_file:
+      - .env
+    environment:
+      HTTP_ADDR: ":8080"
+      # Host curl to localhost:8080 is forwarded; inside the container the TCP peer is the bridge, not 127.0.0.1.
+      WALLET_UNFREEZE_ALLOW_NON_LOOPBACK: "true"
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_NAME: digital_wallet
+      DB_USER: app
+      DB_PASSWORD: app
+      REDIS_ENABLED: "true"
+      REDIS_ADDR: redis:6379
+      JWT_HS256_SECRET: dev-secret
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  mysql_data:
+  redis_data:
+

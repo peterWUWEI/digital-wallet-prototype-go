@@ -59,7 +59,7 @@ api --> auth
 auth --> logic
 
 logic --> mysql : wallets\ntransactions\naudit logs
-logic --> redis : idempotency keys\nrate limits\nOTP checks
+logic --> redis : idempotency keys\nOTP / volume counters
 
 logic --> payment : deposit / withdraw\n(mocked)
 
